@@ -1,0 +1,48 @@
+[Unit]
+Description=solving.football (Next.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sportdb-react
+Group=sportdb-react
+WorkingDirectory=/srv/sportdb-react/current
+ExecStart=/usr/bin/node server.js
+Environment=NODE_ENV=production
+# Loopback only: nginx is the public entry point.
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=3000
+# API_URL and API_KEY. Root-only; systemd reads it before dropping privileges.
+EnvironmentFile=/etc/sportdb-react/env
+Restart=always
+RestartSec=3
+
+# The droplet is shared with sportdb-mysql. Under pressure, this site gives way
+# so that the API and its database don't.
+MemoryHigh=384M
+MemoryMax=512M
+CPUWeight=50
+TasksMax=128
+OOMScoreAdjust=500
+
+# If the app is ever compromised, limit what the attacker can reach.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

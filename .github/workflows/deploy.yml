@@ -1,35 +1,83 @@
 name: Deploy to DigitalOcean
 
+# First-time setup is described in deploy/README.md.
+
 on:
   push:
-    branches: [ 'main' ]
-  workflow_dispatch: 
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two deploys at once, and never cancel one halfway through.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    runs-on: ubuntu-latest
+  # Runs third-party code (dependencies), so it has no access to the SSH key.
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - name: Deploy to Digital Ocean
-        uses: appleboy/ssh-action@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          host: ${{ secrets.DO_ADDRESS }}
-          username: ${{ secrets.DO_USER }}
-          key: ${{ secrets.DO_SSH_KEY }}
-          script: |
-            cd ${{ secrets.DO_PROJECT_FOLDER }}
-            git fetch
-            git checkout main
-            git pull
-            rm .env
-            touch .env
-            echo API_URL=${{ secrets.API_URL }} >> .env
-            echo API_KEY=${{ secrets.API_KEY }} >> .env
-            echo NEXT_PUBLIC_ASSET_URL=${{ secrets.NEXT_PUBLIC_ASSET_URL }} >> .env
-            cat .env
-            yarn install
-            yarn build
-            yarn storybook:build
-            pm2 list
-            pm2 delete sportdb-react
-            pm2 start yarn --name sportdb-react -- start
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'yarn'
+      - name: Install dependencies
+        run: yarn install --immutable
+      - name: Run checks
+        run: yarn test
+      - name: Build
+        env:
+          # Public: it is compiled into the browser bundle.
+          NEXT_PUBLIC_ASSET_URL: ${{ secrets.NEXT_PUBLIC_ASSET_URL }}
+        run: |
+          : "${NEXT_PUBLIC_ASSET_URL:?secret is not set}"
+          yarn build
+      - name: Package release
+        run: |
+          cp -r .next/static .next/standalone/.next/static
+          cp -r public .next/standalone/public
+          tar -czf release.tgz -C .next/standalone .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Send release to droplet
+        env:
+          DO_ADDRESS: ${{ secrets.DO_ADDRESS }}
+          DO_SSH_KEY: ${{ secrets.DO_SSH_KEY }}
+          DO_SSH_KNOWN_HOSTS: ${{ secrets.DO_SSH_KNOWN_HOSTS }}
+        run: |
+          : "${DO_ADDRESS:?secret is not set}" "${DO_SSH_KEY:?secret is not set}" "${DO_SSH_KNOWN_HOSTS:?secret is not set}"
+          umask 077
+          printf '%s\n' "$DO_SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$DO_SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          # The droplet runs its own receive script, whatever command is sent here.
+          ssh -T -i "$RUNNER_TEMP/key" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+            "sportdb-react-deploy@$DO_ADDRESS" < release.tgz
+      - name: Remove SSH key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key"
